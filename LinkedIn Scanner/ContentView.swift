@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var showScanOptions = false
     @State private var showShareSheet = false
     @State private var shareItems: [Any] = []
+    @State private var showClearConfirm = false
     let connectionsKey = "SavedConnections"
 
     // Subtitle under the QR code, configurable via Info.plist (UserSubtitle key)
@@ -100,7 +101,7 @@ struct ContentView: View {
                             .cornerRadius(12)
                             .padding(.horizontal, 24)
 
-                        // Scan / Speak / Connect / Connections inside the white card, just below the text box
+                        // Scan / Speak / Connect / Download / Trash buttons just below the text box
                         HStack(alignment: .center, spacing: 16) {
                             // Scan → QR scan icon
                             Button(action: {
@@ -201,6 +202,17 @@ struct ContentView: View {
                                     .padding(.horizontal, 8)
                             }
                             .buttonStyle(.borderedProminent)
+
+                            // Trash → clear all saved connections (with confirmation)
+                            Button(action: {
+                                showClearConfirm = true
+                            }) {
+                                Image(systemName: "trash")
+                                    .font(.title3)
+                                    .foregroundColor(.red)
+                                    .padding(.horizontal, 8)
+                            }
+                            .buttonStyle(.bordered)
                          }
                          .frame(maxWidth: .infinity, alignment: .center)
                      }
@@ -218,6 +230,16 @@ struct ContentView: View {
                     }
                     Button("Name Badge") {
                         showBadgeScanner = true
+                    }
+                    Button("Cancel", role: .cancel) { }
+                }
+                .confirmationDialog(
+                    "Clear all saved connections?",
+                    isPresented: $showClearConfirm,
+                    titleVisibility: .visible
+                ) {
+                    Button("Delete All", role: .destructive) {
+                        clearAllConnections()
                     }
                     Button("Cancel", role: .cancel) { }
                 }
@@ -305,6 +327,10 @@ struct ContentView: View {
         return decoded
     }
     
+     func clearAllConnections() {
+        UserDefaults.standard.removeObject(forKey: connectionsKey)
+    }
+    
      func exportConnectionsToCSV() {
         let connections = loadConnections()
         if connections.isEmpty {
@@ -312,22 +338,29 @@ struct ContentView: View {
             return
         }
         
-        var rows: [String] = []
-        rows.append("Name,Company,CreatedAt")
+        var lines: [String] = []
+        lines.append("LinkSnap Connections")
+        lines.append("")
         
-        let formatter = ISO8601DateFormatter()
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateStyle = .medium
+        dateFormatter.timeStyle = .short
         
         for conn in connections {
-            let name = conn.name.replacingOccurrences(of: "\"", with: "\"\"")
-            let company = (conn.company ?? "").replacingOccurrences(of: "\"", with: "\"\"")
-            let dateString = formatter.string(from: conn.createdAt)
-            rows.append("\"\(name)\",\"\(company)\",\"\(dateString)\"")
+            lines.append("👤 Name: \(conn.name)")
+            if let company = conn.company, !company.isEmpty {
+                lines.append("🏢 Company: \(company)")
+            }
+            let dateString = dateFormatter.string(from: conn.createdAt)
+            lines.append("📅 Saved: \(dateString)")
+            lines.append("---")
+            lines.append("")
         }
         
-        let csvString = rows.joined(separator: "\n")
+        let noteText = lines.joined(separator: "\n")
         
-        // Share as plain text so it can be added directly into Notes or any text‑based app
-        shareItems = [csvString]
+        // Share as plain text so it can be added directly into Apple Notes or any text‑based app
+        shareItems = [noteText]
         showShareSheet = true
     }
 }
