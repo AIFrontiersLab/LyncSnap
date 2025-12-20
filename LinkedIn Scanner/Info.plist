@@ -2,9 +2,37 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>remote-notification</string>
-	</array>
+    <key>CFBundleDisplayName</key>
+    <string>LinkSnap</string>
+
+    <key>CFBundleName</key>
+    <string>LinkSnap</string>
+    
+    <key>NSCameraUsageDescription</key>
+    <string>We use the camera to scan LinkedIn QR codes for quick connections.</string>
+
+    <key>NSMicrophoneUsageDescription</key>
+    <string>We use the microphone to capture spoken names for LinkedIn search.</string>
+
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>We use speech recognition to convert spoken names into text for LinkedIn search.</string>
+
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>remote-notification</string>
+    </array>
+    
+    <key>UserSubtitle</key>
+    <string>Distinguished AI Architect</string>
+
+    <!-- Allow querying the LinkedIn URL scheme for deep links -->
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>linkedin</string>
+    </array>
+
+    <!-- Configurable subtitle shown under the personal QR code -->
+    <key>UserSubtitle</key>
+    <string>Distinguished AI Architect</string>
 </dict>
 </plist>
