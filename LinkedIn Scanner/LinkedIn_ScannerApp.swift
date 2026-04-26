@@ -99,10 +99,15 @@ final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObje
             view.layer.addSublayer(layer)
             previewLayer = layer
 
-            // Add a grey, blurred-style rectangular overlay to guide where to hold the QR code.
-            // We *do not* restrict `rectOfInterest` anymore, so the system can read QR codes
-            // anywhere in the camera view, which is more reliable for LinkedIn QR codes.
+            // Add a grey, blurred-style square overlay to guide where to hold the QR code.
             addRectOverlay()
+
+            // Restrict QR detection to the central square area that matches the overlay
+            if let previewLayer = previewLayer {
+                let rect = centralScanRect(in: previewLayer.bounds)
+                let metadataRect = previewLayer.metadataOutputRectConverted(fromLayerRect: rect)
+                output.rectOfInterest = metadataRect
+            }
 
             session.startRunning()
 
@@ -196,13 +201,12 @@ final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObje
         }
     }
 
-    /// Returns a central rectangular area used for both the overlay hole and QR rectOfInterest
+    /// Returns a central square area used for both the overlay hole and QR rectOfInterest
     private func centralScanRect(in bounds: CGRect) -> CGRect {
-        let width = bounds.width * 0.7
-        let height = bounds.height * 0.3
-        let originX = (bounds.width - width) / 2
-        let originY = (bounds.height - height) / 2
-        return CGRect(x: originX, y: originY, width: width, height: height)
+        let side = min(bounds.width, bounds.height) * 0.6
+        let originX = (bounds.width - side) / 2
+        let originY = (bounds.height - side) / 2
+        return CGRect(x: originX, y: originY, width: side, height: side)
     }
 
     func metadataOutput(_ output: AVCaptureMetadataOutput,
@@ -212,6 +216,16 @@ final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObje
               obj.type == .qr,
               let value = obj.stringValue,
               !value.isEmpty else { return }
+
+        // Extra safety: ensure the detected QR's visual bounds are fully inside our square overlay.
+        if let previewLayer = previewLayer,
+           let transformed = previewLayer.transformedMetadataObject(for: obj) as? AVMetadataMachineReadableCodeObject {
+            let scanRect = centralScanRect(in: previewLayer.bounds)
+            if !scanRect.contains(transformed.bounds) {
+                // Ignore codes that are outside (or mostly outside) the visual square
+                return
+            }
+        }
 
         // Haptic + sound feedback on successful scan
         let generator = UINotificationFeedbackGenerator()
@@ -271,8 +285,11 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
     private let photoOutput = AVCapturePhotoOutput()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var overlayView: UIView?
-    private var hasAutoCaptured = false
-    private var captureDevice: AVCaptureDevice?
+    private var hasCaptured = false
+    private var captureButton: UIButton?
+    private var previewOverlayView: UIView?
+    private var previewImageView: UIImageView?
+    private var capturedImageForPreview: UIImage?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -311,8 +328,6 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
         session.sessionPreset = .photo
 
         do {
-            captureDevice = device
-
             let input = try AVCaptureDeviceInput(device: device)
             if session.canAddInput(input) { session.addInput(input) }
 
@@ -325,15 +340,11 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
 
             addRectOverlayForBadge()
 
+            // Circular capture button below the rectangle
+            addCaptureButton()
+
             session.commitConfiguration()
             session.startRunning()
-
-            // Automatically capture a frame shortly after the camera starts,
-            // so the user doesn't need to tap a Scan button.
-            hasAutoCaptured = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.autoCaptureIfNeeded()
-            }
         } catch {
             session.commitConfiguration()
             finish(.failure(error))
@@ -392,33 +403,36 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
         return CGRect(x: originX, y: originY, width: width, height: height)
     }
 
-    // MARK: - Auto capture for badge text (no explicit Scan button)
+    // MARK: - Manual capture for badge text (button to take picture)
 
-    /// Attempts auto-capture once the camera has settled focus/exposure.
-    /// Will poll a few times over ~2–3 seconds until conditions look "good enough".
-    private func autoCaptureIfNeeded(attempt: Int = 0) {
-        guard !hasAutoCaptured, session.isRunning else { return }
+    private func addCaptureButton() {
+        captureButton?.removeFromSuperview()
 
-        // Safety: don't poll forever
-        if attempt > 15 {
-            hasAutoCaptured = true
-            capturePhoto()
-            return
-        }
+        let button = UIButton(type: .system)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.backgroundColor = UIColor.white.withAlphaComponent(0.9)
+        button.layer.cornerRadius = 30
+        button.layer.borderWidth = 2
+        button.layer.borderColor = UIColor.lightGray.withAlphaComponent(0.9).cgColor
+        button.setImage(UIImage(systemName: "camera.fill"), for: .normal)
+        button.tintColor = .black
+        button.addTarget(self, action: #selector(handleCaptureButtonTapped), for: .touchUpInside)
 
-        if let device = captureDevice,
-           !device.isAdjustingFocus,
-           !device.isAdjustingExposure,
-           !device.isAdjustingWhiteBalance {
-            // Camera seems stable – capture now
-            hasAutoCaptured = true
-            capturePhoto()
-        } else {
-            // Try again shortly until focus/exposure settle
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                self?.autoCaptureIfNeeded(attempt: attempt + 1)
-            }
-        }
+        view.addSubview(button)
+        captureButton = button
+
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            button.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -32),
+            button.widthAnchor.constraint(equalToConstant: 60),
+            button.heightAnchor.constraint(equalToConstant: 60)
+        ])
+    }
+
+    @objc private func handleCaptureButtonTapped() {
+        guard session.isRunning, !hasCaptured else { return }
+        hasCaptured = true
+        capturePhoto()
     }
 
     @objc private func capturePhoto() {
@@ -442,16 +456,15 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
             return
         }
 
-        recognizeNameText(in: image)
-    }
+        // Normalize orientation so our crop matches what the user sees in the preview
+        let normalized = normalizeImageOrientation(image)
 
-    private func recognizeNameText(in image: UIImage) {
-        guard let cgImage = image.cgImage else {
+        // Crop to the central region that corresponds to the rectangular overlay
+        guard let cgImage = normalized.cgImage else {
             finish(.failure(BadgeScannerView.BadgeError.captureFailed))
             return
         }
 
-        // Crop to the central region that corresponds to the rectangular overlay
         let imageWidth = CGFloat(cgImage.width)
         let imageHeight = CGFloat(cgImage.height)
         let cropWidth = imageWidth * 0.8
@@ -468,6 +481,18 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
             return
         }
 
+        let croppedImage = UIImage(cgImage: croppedCGImage, scale: normalized.scale, orientation: .up)
+
+        // Show only the cropped region (inside the rectangle) and let the user confirm before extracting text
+        presentCapturePreview(with: croppedImage)
+    }
+
+    private func recognizeNameText(in image: UIImage) {
+        guard let cgImage = image.cgImage else {
+            finish(.failure(BadgeScannerView.BadgeError.captureFailed))
+            return
+        }
+
         let request = VNRecognizeTextRequest { [weak self] request, error in
             guard let self = self else { return }
 
@@ -477,53 +502,36 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
             }
 
             guard let results = request.results as? [VNRecognizedTextObservation],
-                  let firstObservation = results.first,
-                  let topCandidate = firstObservation.topCandidates(1).first else {
+                  !results.isEmpty else {
                 self.finish(.failure(BadgeScannerView.BadgeError.textNotFound))
                 return
             }
 
-            let line = topCandidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else {
+            // Collect all recognized lines into one string (for full-text export/search)
+            var parts: [String] = []
+
+            for observation in results {
+                guard let top = observation.topCandidates(1).first else { continue }
+                let raw = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { continue }
+                parts.append(raw)
+            }
+
+            let fullText = parts.joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            guard !fullText.isEmpty else {
                 self.finish(.failure(BadgeScannerView.BadgeError.textNotFound))
                 return
             }
 
-            // Require a reasonably high confidence to avoid noisy/partial reads
-            if topCandidate.confidence < 0.7 {
-                self.finish(.failure(BadgeScannerView.BadgeError.textNotFound))
-                return
-            }
-
-            // Basic validation to ensure this looks like "first last" name text:
-            // - no digits
-            // - not an email / URL-ish
-            // - at least two space-separated words
-            if line.rangeOfCharacter(from: .decimalDigits) != nil ||
-                line.contains("@") ||
-                line.lowercased().contains("linkedin") {
-                self.finish(.failure(BadgeScannerView.BadgeError.textNotFound))
-                return
-            }
-
-            let words = line
-                .split(whereSeparator: { $0.isWhitespace })
-                .map(String.init)
-
-            guard words.count >= 2 else {
-                // Not "first last" – treat as not found
-                self.finish(.failure(BadgeScannerView.BadgeError.textNotFound))
-                return
-            }
-
-            // Use the whole first line as the name (can include middle/last names)
-            self.finish(.success(line))
+            self.finish(.success(fullText))
         }
 
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
 
-        let handler = VNImageRequestHandler(cgImage: croppedCGImage, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try handler.perform([request])
@@ -533,6 +541,86 @@ final class BadgeScannerViewController: UIViewController, AVCapturePhotoCaptureD
                 }
             }
         }
+    }
+
+    /// Normalize image orientation so that width/height and content match what was shown on screen.
+    private func normalizeImageOrientation(_ image: UIImage) -> UIImage {
+        if image.imageOrientation == .up {
+            return image
+        }
+
+        UIGraphicsBeginImageContextWithOptions(image.size, false, image.scale)
+        image.draw(in: CGRect(origin: .zero, size: image.size))
+        let normalized = UIGraphicsGetImageFromCurrentImageContext()
+        UIGraphicsEndImageContext()
+        return normalized ?? image
+    }
+
+    // Show the captured photo and let the user confirm before we run OCR
+    private func presentCapturePreview(with image: UIImage) {
+        // Clean up any existing overlay
+        previewOverlayView?.removeFromSuperview()
+        previewOverlayView = nil
+        capturedImageForPreview = image
+
+        let overlay = UIView(frame: view.bounds)
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.9)
+
+        let imageView = UIImageView(image: image)
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.contentMode = .scaleAspectFit
+        overlay.addSubview(imageView)
+        previewImageView = imageView
+
+        // Buttons: Retake and Use
+        let retakeButton = UIButton(type: .system)
+        retakeButton.translatesAutoresizingMaskIntoConstraints = false
+        retakeButton.setTitle("Retake", for: .normal)
+        retakeButton.setTitleColor(.systemRed, for: .normal)
+        retakeButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        retakeButton.addTarget(self, action: #selector(handleRetakePreview), for: .touchUpInside)
+
+        let useButton = UIButton(type: .system)
+        useButton.translatesAutoresizingMaskIntoConstraints = false
+        useButton.setTitle("Use", for: .normal)
+        useButton.setTitleColor(.systemBlue, for: .normal)
+        useButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        useButton.addTarget(self, action: #selector(handleUsePreview), for: .touchUpInside)
+
+        overlay.addSubview(retakeButton)
+        overlay.addSubview(useButton)
+
+        view.addSubview(overlay)
+        previewOverlayView = overlay
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 16),
+            imageView.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 16),
+            imageView.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -16),
+            imageView.bottomAnchor.constraint(equalTo: retakeButton.topAnchor, constant: -24),
+
+            retakeButton.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 32),
+            retakeButton.bottomAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+
+            useButton.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -32),
+            useButton.bottomAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -24)
+        ])
+    }
+
+    @objc private func handleRetakePreview() {
+        // Dismiss preview and allow another capture
+        previewOverlayView?.removeFromSuperview()
+        previewOverlayView = nil
+        capturedImageForPreview = nil
+        hasCaptured = false
+    }
+
+    @objc private func handleUsePreview() {
+        guard let image = capturedImageForPreview else { return }
+        // Dismiss preview and run OCR
+        previewOverlayView?.removeFromSuperview()
+        previewOverlayView = nil
+        recognizeNameText(in: image)
     }
 
     private func finish(_ result: Result<String, Error>) {

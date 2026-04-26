@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Speech
+import SafariServices
 
 struct ContentView: View {
     @State private var showScanner = false
@@ -8,10 +9,13 @@ struct ContentView: View {
     @State private var showBadgeScanner = false
     @State private var pendingNameForLinkedIn: String = ""
     @State private var isListening = false
+    @State private var hasStartedVoiceSession = false
     @State private var showScanOptions = false
     @State private var showShareSheet = false
     @State private var shareItems: [Any] = []
     @State private var showClearConfirm = false
+    @State private var showLinkedInSheet = false
+    @State private var linkedInURL: URL?
     let connectionsKey = "SavedConnections"
 
     // Subtitle under the QR code, configurable via Info.plist (UserSubtitle key)
@@ -102,7 +106,7 @@ struct ContentView: View {
                             .padding(.horizontal, 24)
 
                         // Scan / Speak / Connect / Download / Trash buttons just below the text box
-                        HStack(alignment: .center, spacing: 16) {
+                        HStack(alignment: .center, spacing: 12) {
                             // Scan → QR scan icon
                             Button(action: {
                                 showScanOptions = true
@@ -136,18 +140,30 @@ struct ContentView: View {
                                          }
                                      }
                                  } else {
-                                     // Start listening
+                                     // Start listening: on the *first* voice use in this session,
+                                     // clear the text box. After that, keep whatever text the
+                                     // user has (including any keyboard edits) and append speech.
                                      isListening = true
-                                     pendingNameForLinkedIn = ""
+                                     if !hasStartedVoiceSession {
+                                         pendingNameForLinkedIn = ""
+                                     }
+                                     let baseText = pendingNameForLinkedIn
+                                     hasStartedVoiceSession = true
+                                     
                                      SpeechNameRecognizer.shared.startRecognizingName(
                                          onUpdate: { text in
                                              DispatchQueue.main.async {
-                                                 // Remove the spoken word "space" and normalize to a single real space
                                                  let parts = text
                                                      .components(separatedBy: .whitespacesAndNewlines)
                                                      .filter { !$0.isEmpty && $0.lowercased() != "space" }
                                                  let cleaned = parts.joined(separator: " ")
-                                                 self.pendingNameForLinkedIn = cleaned
+                                                 if baseText.isEmpty {
+                                                     self.pendingNameForLinkedIn = cleaned
+                                                 } else if cleaned.isEmpty {
+                                                     self.pendingNameForLinkedIn = baseText
+                                                 } else {
+                                                     self.pendingNameForLinkedIn = baseText + " " + cleaned
+                                                 }
                                              }
                                          },
                                          completion: { result in
@@ -159,7 +175,13 @@ struct ContentView: View {
                                                          .components(separatedBy: .whitespacesAndNewlines)
                                                          .filter { !$0.isEmpty && $0.lowercased() != "space" }
                                                      let cleaned = parts.joined(separator: " ")
-                                                     self.pendingNameForLinkedIn = cleaned
+                                                     if baseText.isEmpty {
+                                                         self.pendingNameForLinkedIn = cleaned
+                                                     } else if cleaned.isEmpty {
+                                                         self.pendingNameForLinkedIn = baseText
+                                                     } else {
+                                                         self.pendingNameForLinkedIn = baseText + " " + cleaned
+                                                     }
                                                  case .failure(let error):
                                                      self.alertMessage = error.localizedDescription
                                                  }
@@ -209,10 +231,10 @@ struct ContentView: View {
                             }) {
                                 Image(systemName: "trash")
                                     .font(.title3)
-                                    .foregroundColor(.red)
+                                    .foregroundColor(brandBlue)
                                     .padding(.horizontal, 8)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.borderedProminent)
                          }
                          .frame(maxWidth: .infinity, alignment: .center)
                      }
@@ -229,6 +251,9 @@ struct ContentView: View {
                         showScanner = true
                     }
                     Button("Name Badge") {
+                        // Clear any previous text before starting a new badge scan
+                        pendingNameForLinkedIn = ""
+                        hasStartedVoiceSession = false
                         showBadgeScanner = true
                     }
                     Button("Cancel", role: .cancel) { }
@@ -259,8 +284,11 @@ struct ContentView: View {
                     BadgeScannerView { result in
                         showBadgeScanner = false
                         switch result {
-                        case .success(let name):
-                            pendingNameForLinkedIn = name
+                        case .success(let fullText):
+                            // 1) Put all OCR text into the LinkedIn search box
+                            pendingNameForLinkedIn = fullText
+                            // 3) Save to local "notes" store so Download can export later
+                            saveConnection(name: fullText)
                         case .failure(let error):
                             // Show the error and let the user decide when to rescan
                             alertMessage = error.localizedDescription
@@ -279,6 +307,11 @@ struct ContentView: View {
         .sheet(isPresented: $showShareSheet) {
             ShareSheet(activityItems: shareItems)
         }
+        .sheet(isPresented: $showLinkedInSheet) {
+            if let url = linkedInURL {
+                SafariView(url: url)
+            }
+        }
     
      func openIfURL(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -286,7 +319,14 @@ struct ContentView: View {
             alertMessage = "Not a valid URL"
             return
         }
-        UIApplication.shared.open(url)
+        
+        if let host = url.host, host.contains("linkedin.com") {
+            // Open LinkedIn profiles/search inside the app using SafariView
+            linkedInURL = url
+            showLinkedInSheet = true
+        } else {
+            UIApplication.shared.open(url)
+        }
     }
     
      func openLinkedInSearch(for name: String) {
@@ -295,7 +335,7 @@ struct ContentView: View {
         
         let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         
-        // Try LinkedIn app deep link first
+        // Try LinkedIn app deep link first (previous working behavior)
         if let appURL = URL(string: "linkedin://search/results/people/?keywords=\(encoded)"),
            UIApplication.shared.canOpenURL(appURL) {
             UIApplication.shared.open(appURL)
@@ -386,6 +426,19 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// In-app Safari wrapper for viewing LinkedIn profiles/search inside the app
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let vc = SFSafariViewController(url: url)
+        vc.dismissButtonStyle = .close
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
 // MARK: - Simple speech helper to capture a spoken name into text
